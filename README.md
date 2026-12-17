@@ -188,6 +188,13 @@ Users only get an update when `version` in `.claude-plugin/plugin.json` changes.
 
 The marketplace entry tracks the default branch, so the marketplace repository needs no change for a release.
 
+### 2.7.0
+
+- `ni:maestro`: new main-thread agent; started with `claude --agent ni:maestro`, it holds the conversation with delegation tools only, routes every read, edit, command, review, and plan to a subagent, and keeps one receipt row per worker. Its board lives in `.maestro/STATE.md`, a state file committed to the repository and referenced from the project's root `CLAUDE.md`, so a new session or a compaction resumes from it.
+- `ni:planner`: new agent; runs the `plan` skill in its own context up to the pre-flight gate, returns `ready` or `blocked` with every open question in one receipt, and never implements.
+- `git-conventions`: GitLab merges pass the re-read head SHA (`glab mr merge --sha`); a stacked child MR takes the target branch merged in and pushed without force, or folds into the next MR.
+- `software-engineer`: onboarding detects the host (macOS, Linux, Windows, or WSL) and applies the project's development notes for it, one table row per host in one document; WSL notes seeded with the Windows host tools.
+
 ### 2.6.0
 
 - `code-review`: every review ends with a verdict line. `bug`, `risk`, and own threads still open are mandatory; `nit` and `q` are optional. `approve` when nothing mandatory is left, `changes required` with the list otherwise.
@@ -262,7 +269,7 @@ User-invoked only; none loads on its own.
 | `/ni:merge-loop` | Merge my MRs or PRs approved by every reviewer in a /loop, report merged and blocked ones |
 
 ## Agents
-Subagent results land in the main context verbatim, so these four return structured one-liners instead of prose.
+Subagent results land in the main context verbatim, so these five return structured one-liners instead of prose.
 
 | Agent | Use for | Returns |
 |---|---|---|
@@ -270,8 +277,53 @@ Subagent results land in the main context verbatim, so these four return structu
 | `ni:builder` | Surgical edit of 1 or 2 known files | Diff receipt, or `too-big.` / `ambiguous.` |
 | `ni:reviewer` | Findings-only review of a diff, branch, or file | `path:L42: severity: problem. fix.` rows |
 | `ni:implementer` | One closed task from a plan workspace (autopilot Phase 5) | `done` / `blocked: question` / `gap: slug` + evidence |
+| `ni:planner` | Running the `ni:plan` skill off the main thread, up to the pre-flight gate | `ready` / `blocked` + workspace path and artefact rows |
 
 Rule of thumb: want the result in a third of the tokens, pick ni. Want prose, pick the vanilla agent.
+
+### Maestro
+`ni:maestro` is not a worker: it runs as the main thread and delegates everything to the agents above. Planning goes to `ni:planner`, plan tasks to `ni:implementer`. It keeps its board of open threads in `.maestro/STATE.md`, committed to the repository, and references it under `## Maestro state` in the project's root `CLAUDE.md`. Every reply ends with the board at the normal level, one row per thread with its ID and working directory. The detailed level adds the full path, branch, head SHA, and current worker; ask for it at any time. The state file always stores the detailed level, with paths relative to the repository root, so it holds no account name.
+```bash
+claude --agent ni:maestro
+```
+To make it the default, set `"agent": "ni:maestro"` in `.claude/settings.json`; the flag overrides the setting. Its only tools are Agent, SendMessage, TaskStop, AskUserQuestion, ScheduleWakeup, and ListAgents. Workers do the waiting; ScheduleWakeup serves only as the `/loop` heartbeat. The main context holds the conversation and the receipts, nothing else. Workers may spawn their own subagents; set `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` to `1` under `env` in the same file to turn nesting off ([subagents docs](https://code.claude.com/docs/en/sub-agents.md)). Delegation spends more tokens in total: use a normal session for a quick question or a one-file edit.
+
+Note, checked on 2026-11-23: a separate session that `ni:maestro` messages needs Claude Code v2.1.224 or later for cross-session messaging, and v2.1.236 or later for `notify_when_idle`. Sources: [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging.md), [agent view](https://code.claude.com/docs/en/agent-view.md), and [worktrees](https://code.claude.com/docs/en/worktrees.md).
+
+Observed harness behaviour, 2026-11-23, in Claude Code sessions rather than the docs:
+- A SendMessage to a running worker lands at its next tool round.
+- An exact-call grant from "Recently blocked" in `/permissions` does not bind a Bash push in auto mode, and a call with a long input cannot be approved there.
+- A foreground `sleep 600` is refused, and a command moves to the background after about 180 seconds.
+
+### Permissions for delegated work
+A worker cannot show a permission prompt, so an outward call it needs fails unless an allow rule covers it. `ni:maestro` lists the missing rules once at the start; you add them to `~/.claude/settings.json` or the project's `.claude/settings.json`, and it spawns fresh workers, since a rule binds only agents spawned after it. Example only, to adapt to your forge, tools, and host (`git.exe push` on WSL):
+```json
+{
+  "permissions": {
+    "allow": [
+      "Bash(git push *)",
+      "Bash(git.exe push *)",
+      "Bash(glab mr merge *)",
+      "Bash(glab mr approve *)",
+      "mcp__claude_ai_Atlassian_MCP__editJiraIssue"
+    ],
+    "ask": [
+      "Bash(glab mr rebase *)"
+    ],
+    "deny": [
+      "Bash(git push *--force*)",
+      "Bash(git push -f*)",
+      "Bash(git push * -f*)",
+      "Bash(git.exe push *--force*)",
+      "Bash(git.exe push -f*)",
+      "Bash(git.exe push * -f*)"
+    ]
+  }
+}
+```
+Copy each MCP tool name exactly from the worker's denial; the server part differs between setups.
+
+Claude Code checks deny rules first, then ask, then allow, and a `*` can sit anywhere in a Bash rule ([permissions docs](https://code.claude.com/docs/en/permissions.md#wildcard-patterns)). The deny lines above therefore refuse `--force`, `--force-with-lease`, and `-f` in any position after `push`, even though the allow line also matches. They still miss a `+` refspec such as `git push origin +main`, combined short flags such as `-uf`, and a push written another way, such as `git -C . push`. These rules reduce the risk; they are not a boundary. Keep history rewrites, server-side rebases of shared branches, and production deployments under ask or deny, and approve each one.
 
 ## Latest benchmark
 benchmark tool: [ni-bench](https://github.com/itsaspacestation/ni-bench)
