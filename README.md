@@ -191,6 +191,8 @@ The marketplace entry tracks the default branch, so the marketplace repository n
 ### 2.7.0
 
 - `ni:maestro`: new main-thread agent; started with `claude --agent ni:maestro`, it holds the conversation with delegation tools only, routes every read, edit, command, review, and plan to a subagent, and keeps one receipt row per worker. Its board lives in `.maestro/STATE.md`, a state file committed to the repository and referenced from the project's root `CLAUDE.md`, so a new session or a compaction resumes from it.
+- `ni:maestro`: ticket sessions; it starts one background session per ticket, in a worktree named `<TICKET>-<SLUG>` on a branch named by the project's convention, with `claude --bg`, and never writes in another worktree from its own session. A merge train orders the MRs of tickets that share files, reserves ADR and migration numbers, and tells the next session to update its branch after each merge.
+- `git-conventions`: a branch named by a tool, such as `worktree-<name>`, is renamed to the project's convention before its first push.
 - `ni:planner`: new agent; runs the `plan` skill in its own context up to the pre-flight gate, returns `ready` or `blocked` with every open question in one receipt, and never implements.
 - `git-conventions`: GitLab merges pass the re-read head SHA (`glab mr merge --sha`); a stacked child MR takes the target branch merged in and pushed without force, or folds into the next MR.
 - `software-engineer`: onboarding detects the host (macOS, Linux, Windows, or WSL) and applies the project's development notes for it, one table row per host in one document; WSL notes seeded with the Windows host tools.
@@ -288,6 +290,8 @@ claude --agent ni:maestro
 ```
 To make it the default, set `"agent": "ni:maestro"` in `.claude/settings.json`; the flag overrides the setting. Its only tools are Agent, SendMessage, TaskStop, AskUserQuestion, ScheduleWakeup, and ListAgents. Workers do the waiting; ScheduleWakeup serves only as the `/loop` heartbeat. The main context holds the conversation and the receipts, nothing else. Workers may spawn their own subagents; set `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` to `1` under `env` in the same file to turn nesting off ([subagents docs](https://code.claude.com/docs/en/sub-agents.md)). Delegation spends more tokens in total: use a normal session for a quick question or a one-file edit.
 
+Several tickets in parallel: `ni:maestro` starts one background session per ticket, each in its own worktree named `<TICKET>-<SLUG>` on a branch named by the project's convention. Each session codes its ticket and shows its own permission prompts; answer them in `claude agents` or with `claude attach <id>`. Its workers never write in another worktree, since a worker cannot show a prompt there. Tickets that change the same files go through a merge train: one MR merges at a time, and the next session updates its branch before its gates run. `claude --bg` was checked on Claude Code v2.1.351 on 2026-12-17; the minimum version was not checked.
+
 Note, checked on 2026-11-23: a separate session that `ni:maestro` messages needs Claude Code v2.1.224 or later for cross-session messaging, and v2.1.236 or later for `notify_when_idle`. Sources: [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging.md), [agent view](https://code.claude.com/docs/en/agent-view.md), and [worktrees](https://code.claude.com/docs/en/worktrees.md).
 
 Observed harness behaviour, 2026-11-23, in Claude Code sessions rather than the docs:
@@ -305,6 +309,9 @@ A worker cannot show a permission prompt, so an outward call it needs fails unle
       "Bash(git.exe push *)",
       "Bash(glab mr merge *)",
       "Bash(glab mr approve *)",
+      "Bash(git worktree add *)",
+      "Bash(git.exe worktree add *)",
+      "Bash(claude --bg *)",
       "mcp__claude_ai_Atlassian_MCP__editJiraIssue"
     ],
     "ask": [
