@@ -43,12 +43,14 @@ Local `git diff` covers uncommitted work only.
 ## Review verdict
 
 Submit the verdict of the [`code-review`](../code-review/SKILL.md#verdict) skill.
-Write the summary to `verdict.md` with the Write tool first.
+Write the summary to `<scratchpad>/verdict.md`, in the session scratchpad, with the Write
+tool first. When delegated, a worker with Write does it, such as `general-purpose`:
+`ni:reviewer` has no Write tool.
 
 ```bash
 glab mr approve <iid>
 glab mr revoke <iid>
-glab api --method POST "projects/:id/merge_requests/<iid>/notes" -F body=@verdict.md
+glab api --method POST "projects/:id/merge_requests/<iid>/notes" -F body=@<scratchpad>/verdict.md
 ```
 
 `approve` runs the first line. `changes required` posts the summary note, and runs
@@ -69,11 +71,39 @@ and `approved_by` not empty (at least one approval). Never bypass a failing gate
 
 ## Merge, auto-merge, cancel
 
+Re-read the head SHA before each merge, and always pass it. Some projects require it
+(400 "SHA must be provided"), and it makes the merge fail if the head moved.
+
 ```bash
-glab mr merge <iid>                    # merge now
-glab mr merge <iid> --auto-merge       # merge when pipeline succeeds
+glab api "projects/:id/merge_requests/<iid>" --jq '.sha'
+glab mr merge <iid> --sha <sha>                    # merge now
+glab mr merge <iid> --sha <sha> --auto-merge       # merge when pipeline succeeds
 # cancel auto-merge
 glab api -X POST "projects/:id/merge_requests/<iid>/cancel_merge_when_pipeline_succeeds"
+```
+
+### Stacked MRs
+
+Top-down: the child merges first, into its parent's branch. Bottom-up: the parent
+merges first, into the target.
+
+- Top-down resets approvals: when the project resets approvals on push, merging a
+  child into its parent resets every parent's approval.
+- Bottom-up with squash conflicts: the child branch still holds the parent's original
+  commits, so its squash fails with "Squashing failed: The commits have conflicting
+  changes. Squash the commits locally, resolve the conflicts, then push the branch."
+  A merge without squash then fails too, with "This merge request has merge conflicts".
+- Fix: merge the target branch into the child and push without force, or fold the
+  child into the next MR.
+
+After a squash merge, or a merge of the target into a branch, the commits no longer show
+whether content reached the target. Prove it by comparing trees: `git diff` prints
+nothing, or the compare with `straight=true` returns no diffs. Never rely on ahead or
+behind counts, or on the default compare, which diffs from the merge base.
+
+```bash
+git diff <target> <branch>
+glab api "projects/:id/repository/compare?from=<target>&to=<branch>&straight=true" --jq ".diffs | length"
 ```
 
 ## Rebase / branch update
